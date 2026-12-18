@@ -1,0 +1,51 @@
+name: Rilis plugin
+
+# Setiap push ke main: kalau "Version:" di txsl-panel.php naik dan tag-nya belum ada,
+# buat rilis GitHub baru berisi txsl-panel.zip untuk TXDVIL Plugin Hub.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Baca versi
+        id: v
+        run: |
+          VER=$(grep -m1 -E '^\s*\*\s*Version:' txsl-panel.php | sed -E 's/.*Version:\s*//; s/\s+$//')
+          CONST=$(grep -m1 -E "const VER\s*=" txsl-panel.php | sed -E "s/.*'([^']+)'.*/\1/")
+          if [ "$VER" != "$CONST" ]; then echo "::error::Header Version ($VER) beda dengan const VER ($CONST)"; exit 1; fi
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if git rev-parse "v$VER" >/dev/null 2>&1; then echo "ada=1" >> "$GITHUB_OUTPUT"; else echo "ada=0" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Cek sintaks PHP
+        if: steps.v.outputs.ada == '0'
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+
+      - name: Buat zip
+        if: steps.v.outputs.ada == '0'
+        run: |
+          mkdir -p build/txsl-panel
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude 'README.md' --exclude '.gitignore' ./ build/txsl-panel/
+          cd build && zip -rq txsl-panel.zip txsl-panel
+
+      - name: Catatan rilis
+        if: steps.v.outputs.ada == '0'
+        run: |
+          PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -n "$PREV" ]; then git log --pretty='- %s' "$PREV"..HEAD > notes.md; else git log --pretty='- %s' > notes.md; fi
+
+      - name: Terbitkan rilis
+        if: steps.v.outputs.ada == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ steps.v.outputs.ver }}" build/txsl-panel.zip --title "v${{ steps.v.outputs.ver }}" --notes-file notes.md --target "$GITHUB_SHA"
